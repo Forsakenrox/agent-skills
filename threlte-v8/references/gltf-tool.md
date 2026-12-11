@@ -1,195 +1,50 @@
-# @threlte/gltf — CLI Tool for GLTF Optimization
+# @threlte/gltf (CLI)
 
-A small command-line tool that turns GLTF assets into declarative, reusable Threlte components.
-
-## The problem with standard GLTF workflow
-
-- GLTF is "thrown" into the scene as a whole — reuse impossible (Three.js objects mount once)
-- Content can only be found via traversal — inconvenient and slow
-- Modifying requested nodes mutates source data — blocks reuse
-- Rebuilding content, conditional nodes, adding/removing — cumbersome
-- Model compression is complex and non-obvious
-- Extra nodes create additional work and matrix updates
-
-## What `@threlte/gltf` does
-
-- Creates a **virtual graph** of all objects and materials — easy to modify content and reuse
-- Graph is "pruned" (empty groups, unnecessary transforms) for **performance**
-- Optionally compresses model by **70–90%** in size
-
----
-
-## Usage
+Optimizes a model **and** generates a typed Svelte component.
 
 ```bash
-npx @threlte/gltf@latest /path/to/Model.glb [options]
+npx @threlte/gltf@latest model.glb --types --root /models/ --output src/lib/Model.svelte
 ```
+Put the (transformed) model into `static/models/…` so it matches `--root`.
 
-> ℹ️ Can use `pnpm dlx`, `bunx` or any other package runner.
+## Flags
 
-### Options
+| Flag                                | Meaning                                    |
+| ----------------------------------- | ------------------------------------------ |
+| `--types` (`-t`)                    | TS types for nodes/materials               |
+| `--root /models/`                   | URL root the component loads from          |
+| `--output <path>`                   | component path                             |
+| `--printwidth 120`, `--precision 2` | generated-code formatting                  |
+| `--draco true`                      | Draco compression (load with `useDraco()`) |
+| `--transform`                       | meshopt transform (smaller file)           |
+| `--resolution 1024`                 | max texture size                           |
+| `--simplify`                        | simplify geometry                          |
+| `--weld 0.001`                      | weld vertices before simplify              |
+| `--ratio 0.0075`                    | simplify target ratio                      |
+| `--error 1e-9`                      | simplify error tolerance                   |
 
-| Option                            | Description                                            |
-| --------------------------------- | ------------------------------------------------------ |
-| `--output, -o`                    | Output filename/path                                   |
-| `--types, -t`                     | Add TypeScript definitions                             |
-| `--keepnames, -k`                 | Keep original names                                    |
-| `--keepgroups, -K`                | Keep (empty) groups, disable pruning                   |
-| `--meta, -m`                      | Include metadata (like `userData`)                     |
-| `--shadows, -s`                   | Meshes will cast/receive shadows                       |
-| `--printwidth, -w`                | Prettier printWidth (default: 120)                     |
-| `--precision, -p`                 | Decimal places count (default: 2)                      |
-| `--draco, -d`                     | Path to Draco binaries                                 |
-| `--preload -P`                    | Add preload method in module script                    |
-| `--suspense -u`                   | Make component suspense-ready                          |
-| `--isolated, -i`                  | Output as isolated module (no prop spreading)          |
-| `--root, -r`                      | Directory from which .gltf file is served              |
-| `--transform, -T`                 | Transform asset for web (draco, prune, resize)         |
-| &nbsp;&nbsp;`--resolution, -R`    | Texture resize resolution (default: 1024)              |
-| &nbsp;&nbsp;`--keepmeshes, -j`    | Don't merge compatible meshes                          |
-| &nbsp;&nbsp;`--keepmaterials, -M` | Don't palette/merge materials                          |
-| &nbsp;&nbsp;`--format, -f`        | Texture format (default: "webp")                       |
-| &nbsp;&nbsp;`--simplify, -S`      | Geometry simplification (default: false, experimental) |
-| &nbsp;&nbsp;&nbsp;&nbsp;`--weld`  | Weld tolerance (default: 0.0001)                       |
-| &nbsp;&nbsp;&nbsp;&nbsp;`--ratio` | Simplifier ratio (default: 0.75)                       |
-| &nbsp;&nbsp;&nbsp;&nbsp;`--error` | Simplifier error threshold (default: 0.001)            |
-| `--debug, -D`                     | Debug output                                           |
-
----
-
-## Workflow example
-
-### 1. Run model through the tool
-
+Real-world invocations:
 ```bash
-npx @threlte/gltf@latest model.glb --transform
+npx @threlte/gltf@3.0.5 public/models/RobotExpressive.glb --types --root /models/ --output src/Robot.svelte
+npx @threlte/gltf@1.0.0-next.13 duck.glb --root /models/ --types --draco true --transform \
+  --resolution 1024 --simplify --weld 0.001 --ratio 0.0075 --error 1e-9
 ```
 
-Creates a file `Model.svelte` describing all asset content:
+## Generated component shape
 
 ```svelte
-<!--
-Auto-generated by: https://github.com/threlte/threlte/tree/main/packages/gltf
-Command: npx @threlte/gltf@latest ./stacy.glb
--->
-<script>
-  import { Group } from 'three'
-  import { T } from '@threlte/core'
-  import { useGltf, useGltfAnimations } from '@threlte/extras'
-
-  let { fallback, error, children, ref = $bindable(), ...props } = $props()
-
-  ref = new Group()
-
-  const gltf = useGltf('/stacy.glb')
-
-  export const { actions, mixer } = useGltfAnimations(
-    () => $gltf,
-    () => ref
-  )
-</script>
-
-<T is={ref} dispose={false} {...props}>
-  {#await gltf}
-    {@render fallback?.()}
-  {:then gltf}
-    <T.Group name="Stacy" rotation={[Math.PI / 2, 0, 0]} scale={0.01}>
-      <T is={gltf.nodes.mixamorigHips} />
-      <T.SkinnedMesh
-        name="stacy"
-        geometry={gltf.nodes.stacy.geometry}
-        material={gltf.nodes.stacy.material}
-        skeleton={gltf.nodes.stacy.skeleton}
-        rotation={[-Math.PI / 2, 0, 0]}
-        scale={100}
-      />
-    </T.Group>
-  {:catch err}
-    {@render error?.({ error: err })}
-  {/await}
-
-  {@render children?.({ ref })}
-</T>
+<Model position={[0,0,0]} scale={1} action="Walking" oncreate={(ref) => ref.lookAt(0,0,0)}>
+  {#snippet fallback()}Loading…{/snippet}
+  {#snippet error({ error })}{error.message}{/snippet}
+</Model>
 ```
+Internals: `useGltf<GLTFResult>(url, { dracoLoader })`, `<T.Mesh geometry={nodes.X.geometry}
+material={materials.Y} />` tree, `useGltfAnimations` when clips exist, root `<T.Group dispose={false}>`,
+`SkeletonUtils.clone` per instance for skinned meshes. → recipe **M5**.
 
-### 2. Place model in `/static`
+## Choosing an approach
 
-With `--transform` flag a compressed copy is created (`model-transformed.glb`) — without the flag copy the original:
-
-```text
-static/
-  model-transformed.glb
-```
-
-### 3. Use component in scene
-
-```svelte
-<script>
-  import { Canvas } from '@threlte/core'
-  import Model from './Model.svelte'
-</script>
-
-<Canvas>
-  <Model />
-</Canvas>
-```
-
----
-
-## Reuse capabilities
-
-### Multiple instances (geometries and materials are reused)
-
-```svelte
-<Model position={[0, 0, 0]} />
-<Model position={[10, 0, -10]} />
-```
-
-### Dynamic color changes
-
-```svelte
-<T.Mesh
-  geometry={$gltf.nodes.robot.geometry}
-  material={$gltf.materials.metal}
-  material.color="green"
-/>
-```
-
-### Material replacement
-
-```svelte
-<T.Mesh geometry={$gltf.nodes.robot.geometry}>
-  <T.MeshPhysicalMaterial color="hotpink" />
-</T.Mesh>
-```
-
-### Conditional content
-
-```svelte
-{#if condition}
-  <T.Mesh
-    geometry={$gltf.nodes.robot.geometry}
-    material={$gltf.materials.metal}
-  />
-{/if}
-```
-
----
-
-## DRACO compression
-
-Nothing to do if models are draco-compressed — `useGltf` uses [draco CDN](https://www.gstatic.com/draco/v1/decoders/) by default. The `--draco` flag allows referencing [local binaries](https://github.com/mrdoob/three.js/tree/dev/examples/jsm/libs/draco/gltf), which should be in `/public`.
-
----
-
-## Auto-Transform (`--transform`)
-
-With the `--transform` flag creates a binary-packed, draco-compressed, texture-resized (1024×1024), webp-compressed, deduplicated and pruned `*.glb`, ready for consumption on a website.
-
----
-
-## Common Mistakes
-
-1. **Model not in `/static`** — component expects file at path from code; copy (original or transformed) to static directory.
-2. **Forgot `--transform` for large models** — without the flag model is not compressed and not optimized.
-3. **DRACO binaries local but not in `/public`** — specify path via `--draco` or leave default CDN.
+- Just display a model → `<GLTF url="…" />` (**M1**).
+- Typed node/material access → `useGltf<GLTFResult>()` (**M2**).
+- Many placements / shipping size → CLI with `--draco`/`--transform`/`--simplify`, then
+  `<InstancedMeshes meshes={gltf.nodes}>` (**I2**).

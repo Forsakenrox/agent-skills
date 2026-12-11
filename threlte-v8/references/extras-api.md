@@ -1,509 +1,265 @@
-# @threlte/extras — Additional Components and Plugins
+# @threlte/extras
 
-The `@threlte/extras` package provides ready-made abstractions, utilities and plugins. Most components are **abstractions over `<T>`**, forwarding all props and events to the inner `<T>`.
+All from `@threlte/extras` (WebGPU: `@threlte/extras/webgpu`). Use inside `<Canvas>`.
+Full code for everything here lives in the recipe files of this skill (recipe IDs below).
 
-## Installation
-
-```bash
-npm install @threlte/extras
-```
-
-For WebGPU: import from `'@threlte/extras/webgpu'` if `<Canvas>` is from `@threlte/core/webgpu`.
-
----
-
-## `interactivity` plugin
-
-Adds click, pointer and wheel events to the application. Called at the top level of a component (usually `Scene.svelte`).
-
-```svelte
-<script>
-  import { interactivity } from '@threlte/extras'
-  interactivity()
-</script>
-```
-
-### Available events
-
-```svelte
-<T.Mesh
-  onclick={(e) => console.log('click')}
-  oncontextmenu={(e) => console.log('context menu')}
-  ondblclick={(e) => console.log('double click')}
-  onwheel={(e) => console.log('wheel')}
-  onpointerup={(e) => console.log('up')}
-  onpointerdown={(e) => console.log('down')}
-  onpointerover={(e) => console.log('over')}
-  onpointerout={(e) => console.log('out')}
-  onpointerenter={(e) => console.log('enter')}
-  onpointerleave={(e) => console.log('leave')}
-  onpointermove={(e) => console.log('move')}
-  onpointermissed={(e) => console.log('missed')}
-/>
-```
-
-### Event data
-
-All events contain `THREE.Intersection` data plus:
-
-- `eventObject` — the object that registered the event
-- `intersections` — all intersections (including handler objects)
-- `camera` — camera used for raycasting
-- `delta` — distance in pixels between pointerdown and current event (0 = not a click)
-- `nativeEvent` — original DOM event
-- `pointer` — pointer position in NDC
-- `ray` — ray for raycasting
-- `stopPropagation()` / `stopImmediatePropagation()` / `stopped`
-
-### Propagation
-
-The event is delivered to the closest object to the camera, then bubbles up through ancestors (like DOM), then to the next object, etc. Objects are **transparent** to events by default. `e.stopPropagation()` stops delivery to farther objects. For an object to block events behind it — a handler with `stopPropagation()` is required:
-
-```svelte
-<T.Mesh onclick={(e) => e.stopPropagation()} />
-```
-
-### Touch devices
-
-The browser may cancel `pointermove` during a navigation gesture. If the canvas is the primary interaction surface, set `touch-action: none` on the `<Canvas>` parent:
-
-```svelte
-<div style="touch-action: none;">
-  <Canvas><Scene /></Canvas>
-</div>
-```
-
-⚠️ Only for fullscreen experiences; on scrollable pages use `pan-y` etc.
-
-### Target and compute
-
-By default events are listened to on the renderer's `domElement` (canvas). Different target:
+## Interactivity & cursor
 
 ```ts
-interactivity({ target: document })
-// or at runtime: const { target } = interactivity(); target.set(document)
+interactivity()                                  // once inside Canvas
+interactivity({ filter: (hits) => hits.slice(0, 1) })  // first hit only (perf)
+const { pointer, raycaster } = interactivity()    // $pointer.x/.y; raycaster.firstHitOnly, .params.Points.threshold
+const { hovering, onPointerEnter, onPointerLeave } = useCursor()  // $hovering; multiple instances OK
 ```
+Events (lowercase): `onclick`, `onpointerdown/up`, `onpointerenter/leave`, `onpointerover/out`,
+`onpointermove`, `onpointermissed`.
+Event fields: `point` (Vector3 world hit), `intersections`, `face`, `index`, `handedness` (XR),
+`stopPropagation()`.
+Cheap raycast: `raycast={meshBounds}`; disable: `raycast={() => null}`. → **B2**, **X5**.
 
-If target != canvas size — use a `compute(event, state)` function to update `state.pointer` and the raycaster.
+## Camera controls
 
----
+| Component           | Key props / methods                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OrbitControls`     | `enableDamping`, `autoRotate`, `autoRotateSpeed`, `enableZoom/Pan/Rotate`, `zoomToCursor`, `zoomSpeed`, `rotateSpeed`, `min/maxPolarAngle`, `min/maxAzimuthAngle`, `min/maxDistance`, `target` (or `target.y`), `onchange`                                                                                                                                                   |
+| `CameraControls`    | `smoothTime`, `distance`, `pointerLock`, `colliderMeshes`, `min/maxPolarAngle`, `min/maxAzimuthAngle`, `mouseButtons.wheel={CameraControlsRef.ACTION.NONE}`; ref methods `rotate/rotateTo/truck/dolly/dollyTo/zoom/moveTo/setPosition/setTarget/setLookAt/lerpLookAt/fitToBox/reset/saveState` (trailing `enableTransition`); `.enabled` **not reactive** → set in `$effect` |
+| `TrackballControls` | `staticMoving`, `noRotate/noZoom/noPan`, `rotateSpeed`, `zoomSpeed`, `panSpeed`                                                                                                                                                                                                                                                                                              |
+| `TransformControls` | wraps children or `object={ref}`; `mode="translate                                                                                                                                                                                                                                                                                                                           | rotate                                                                                 | scale"`, `translationSnap`, `showZ`, `autoPauseControls`, `onobjectChange`, `onchange` |
+| `Gizmo`             | child of controls: `type="sphere                                                                                                                                                                                                                                                                                                                                             | cube"`, `placement="bottom-left"`, `size`, `speed`, `offset={{top,left,bottom,right}}` |
+| `Bounds`            | `margin`, `animate`, `enabled` — fits camera to content; works with all three controls                                                                                                                                                                                                                                                                                       |
 
-## `<GLTF>`
+Placement: child of the `makeDefault` camera (recommended) or standalone.
+`useViewport()` → store `{ width, height, distance }` in world units. → **U4**, **U11**.
 
-Loading a single model by URL. The `url` prop is reactive — on change it loads new content and swaps it in after loading completes. Supports interactivity events.
+### useFollow
+```ts
+const follow = useFollow(() => ({
+  target: group,            // Object3D | undefined ⇒ pause
+  controls,                 // CameraControls ref
+  lookAtOffset: [0, 1, 0], deadZone: [0, 0], lookAhead: 0,
+  followSmoothTime: 0.15,
+  trackRotation: false, trackRotationSmoothTime: 0.25, trackRotationOffset: Math.PI
+}))
+follow.getInputDirection(x, y, outVec3)    // camera-relative
+follow.getTargetDirection(x, y, outVec3)   // target-relative (tank controls)
+useTask(move, { after: input.task, before: follow.task })
+```
+→ **M8**.
+
+## Loading assets
+
+| API                                        | Usage                                                                                               |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `<GLTF>`                                   | `url`, `bind:gltf`, `bind:materials`, `oncreate(scene)`, plus any Object3D props                    |
+| `useGltf<T>(url, { dracoLoader })`         | promise-store; `T = { nodes: {...}, materials: {...} }`                                             |
+| `useDraco(path?)`                          | decoder loader for compressed models                                                                |
+| `useGltfAnimations<Names>(() => gltf)`     | `{ actions, mixer }` stores; `$actions.walk?.play()`, `crossFadeTo`, `enabled`, `reset()`, `stop()` |
+| `useTexture(url \| [urls], { transform })` | promise-store (array ⇒ array)                                                                       |
+| `useProgress()`                            | `{ progress, finishedOnce }` stores                                                                 |
+| `<Suspense final>`                         | `fallback` / `error({ errors })` snippets; `useSuspense()` → `suspend(promise)`                     |
 
 ```svelte
-<script>
-  import { GLTF, useDraco } from '@threlte/extras'
-  const dracoLoader = useDraco() // cached DRACOLoader (Google CDN by default)
-</script>
-
-<GLTF url="/models/helmet/DamagedHelmet.gltf" {dracoLoader} />
-```
-
-### Compression
-
-- **DRACO**: `useDraco()` or your own `DRACOLoader` instance → prop `dracoLoader`.
-- **KTX2**: `useKtx2('path/to/transcoder')` → prop `ktx2Loader`.
-- **Meshopt**: `useMeshopt()` → prop `meshoptDecoder`.
-
----
-
-## Loading hooks (extras)
-
-### `useGltf`
-
-Loading GLTF with caching (uses `useLoader` internally). Returns `AsyncWritable`:
-
-```svelte
-<script>
-  import { useGltf } from '@threlte/extras'
-  const model = useGltf('/model.glb')
-</script>
-
-{#await model}
-  <LoadingPlaceholder />
-{:then value}
-  <T is={value} />
+{#await gltf then { nodes, materials }}
+  <T.Mesh geometry={nodes.Helmet.geometry} material={materials.Mat} />
 {/await}
 ```
+Reuse cached scene: `<T is={gltf.scene} dispose={false} />`; skinned clones via
+`clone` from `three/examples/jsm/utils/SkeletonUtils.js`. → **M1–M6**.
 
-### `useGltfAnimations`
+## Environment & sky
 
-Access to animations and mixer of a loaded GLTF:
+| Component            | Props                                                                                                                                               |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Environment`        | `url` (hdr/exr/jpg) \| `texture`, `isBackground`, `ground={{height,radius}}`, `bind:skybox`, `scene`                                                |
+| `CubeEnvironment`    | `urls={[px,nx,py,ny,pz,nz]}` \| `texture`, `isBackground`                                                                                           |
+| `VirtualEnvironment` | `frames` (`0` = manual), `visible`; snippet `children({ update })`; children = emissive "lightformer" meshes                                        |
+| `Sky`                | `elevation`, `azimuth`, `turbidity`, `rayleigh`, `mieCoefficient`, `mieDirectionalG`, `setEnvironment`; exposure via `renderer.toneMappingExposure` |
 
-```ts
-export const { actions, mixer } = useGltfAnimations(() => $gltf, () => ref)
-```
+## Shadows
 
----
+| Component        | Props / notes                                                       |
+| ---------------- | ------------------------------------------------------------------- |
+| `SoftShadows`    | `size`, `samples`, `focus` — global PCSS                            |
+| `BakeShadows`    | freeze shadow maps (place inside `<Suspense final>` after content)  |
+| `ContactShadows` | `frames`, `scale`, `blur`, `far`, `opacity` — no shadow maps needed |
+| `ShadowAlpha`    | child of transparent mesh: `opacity` overrides shadow opacity       |
+| `ShadowMaterial` | `color` — invisible plane showing only shadows                      |
+| `CSM`            | `cascades`, `mode="practical                                        | uniform | logarithmic"`, `maxFar`, `lightMargin`, `fade`, `lightDirection`, `lightIntensity`, `shadowMapSize`, `shadowNormalBias`, `shadowRadius`, `shadowIntensity`, `shadowNear/Far`, `bind:csm`, `fallback` snippet |
 
-## `<OrbitControls>`
+Lights: `castShadow` + `shadow.mapSize`, `shadow.bias`, `shadow.camera.left/right/top/bottom/near/far`.
 
-Automatically uses the default camera and canvas DOM element; invalidates frame on-demand. All props/events are forwarded to the inner `<T>`:
+## Layout & object helpers
+
+| Component          | Props                                                                                                                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Float`            | `floatIntensity`, `rotationIntensity` (number or `[x,y,z]`), `rotationSpeed`, `floatingRange=[min,max]`, `speed`, `seed`, `scale`; forwards pointer events                                   |
+| `Billboard`        | `follow`                                                                                                                                                                                     |
+| `Detailed`         | children with `distance` (LOD)                                                                                                                                                               |
+| `Align`            | `x/y/z` (-1..1), `auto` (not reactive → `{#key}`), `precise`, `stage`, `onalign({boundingBox,center})`, snippet `children({ align })`                                                        |
+| `Resize`           | `auto`, `stage` — normalize to unit size                                                                                                                                                     |
+| `Grid`             | `cellSize/Color/Thickness`, `sectionSize/Color/Thickness`, `gridSize=[w,h]`, `plane="xz                                                                                                      | xy | zy"`, `infiniteGrid`, `followCamera`, `fadeDistance/Strength/Origin`, `backgroundColor/Opacity`, `type="grid | polar | lines | circular"`, `axis`, `maxRadius`, `cellDividers`, `sectionDividers`; accepts child geometry |
+| `Edges`            | `thresholdAngle`, `color`, `scale`, `raycast={() => null}`                                                                                                                                   |
+| `Outlines`         | `color`, `thickness`, `screenspace`                                                                                                                                                          |
+| `Wireframe`        | `thickness`, `squeeze`, `squeezeMin/Max`, `dash`, `dashInvert`, `dashRepeats`, `dashLength`, `fill`, `fillOpacity`, `fillMix`, `stroke`, `strokeOpacity`, `colorBackfaces`, `backfaceStroke` |
+| `Mask` / `useMask` | `<Mask id={1}>` + `{...useMask(1, inverse)}` on material; renderer needs `stencil: true`                                                                                                     |
+| `Decal`            | child of target mesh: `position`, `rotation`, `scale`, `debug`, `depthTest`; material with `polygonOffset polygonOffsetFactor={-10}`                                                         |
+| `Sparkles`         | `count`, `scale`, `size`, `speed`, `color`                                                                                                                                                   |
+| `Stars`            | `count`, `radius`, `depth`, `factor`, `saturation`, `lightness`, `opacity`, `fade`, `rounded`, `speed`                                                                                       |
+| `SVG`              | `src`, `scale`                                                                                                                                                                               |
+
+→ **I8**, **I10**, **U11**, **U12**.
+
+## Text
 
 ```svelte
-<T.PerspectiveCamera makeDefault position={[5, 5, 5]}>
-  <OrbitControls onchange={(e) => console.log(e)} />
-</T.PerspectiveCamera>
+<Text font="/fonts/inter.ttf" text="Hello" fontSize={0.5} color="white"
+  anchorX="center" anchorY="middle" textAlign="center" maxWidth={10} lineHeight={1.2}
+  outlineWidth={0.02} outlineColor="black" onsync={reflow} interactive ignorePointer />
 ```
+Props: `letterSpacing`, `textIndent`, `whiteSpace`, `overflowWrap`, `direction`, `curveRadius`,
+`fillOpacity`, `outline{Width,Color,Opacity,Blur,OffsetX,OffsetY}`, `stroke{Width,Color,Opacity}`.
+`anchorX`: left/center/right/%; `anchorY`: top/top-baseline/middle/bottom-baseline/bottom/%.
+`Text3DGeometry`: `font` (.blob typeface), `text`, `size`, `depth`, `curveSegments`, `smooth`,
+`bevelEnabled/Size/Thickness/Segments/Offset`. → **U1–U2**.
 
----
-
-## `<CameraControls>`
-
-Declarative wrapper over [camera-controls](https://github.com/yomotsu/camera-controls). If nested inside a camera — binds to it; otherwise you can pass `camera={...}`; otherwise — the default camera from `useThrelte`.
+## Instancing
 
 ```svelte
-<T.PerspectiveCamera makeDefault>
-  <CameraControls />
-</T.PerspectiveCamera>
-```
-
-Hook `useCameraControls()` — reactive accessor (`.current` — instance of the nearest `<CameraControls>` in `<Canvas>` or `undefined`):
-
-```ts
-const controls = useCameraControls()
-controls.current?.setLookAt(5, 5, 5, 0, 0, 0, true)
-```
-
-SSR (SvelteKit/Vite): add `ssr: { noExternal: ['camera-controls'] }`.
-
----
-
-## `<InstancedMesh>` and `<Instance>` — instancing
-
-`<InstancedMesh>` wraps `THREE.InstancedMesh`; each nested `<Instance>` is one instance. Reduces draw calls.
-
-```svelte
-<InstancedMesh>
-  <T.BoxGeometry />
-  <T.MeshStandardMaterial />
-
-  <Instance position.x={5} scale={1} />
-  <Instance position.z={2} scale={2} color="red" />
+<InstancedMesh limit={2500} range={count} castShadow>
+  <T.SphereGeometry /><T.MeshStandardMaterial />
+  {#each items as item (item.id)}
+    <Instance position={[item.x, item.y, item.z]} color={item.color} scale={item.s}
+      onpointerenter={…} onpointerleave={…} />
+  {/each}
 </InstancedMesh>
 ```
+- `InstancedMeshes meshes={gltf.nodes}` + snippet `children({ components })` → instance a whole GLTF.
+- `InstancedSprite` + `buildSpritesheet`:
+  ```ts
+  const sheet = buildSpritesheet.fromAseprite('/sprites/player.json', '/sprites/player.png')
+  const meta = [{ url: '/sprites/demon.png', type: 'rowColumn', width: 8, height: 4,
+    animations: [{ name: 'fly', frameRange: [0, 5] }] }] as const satisfies SpritesheetMetadata
+  const builder = buildSpritesheet.from<typeof meta>(meta)   // builder.useInstancedSprite = typed hook
+  ```
+  Props: `spritesheet`, `count`, `playmode="FORWARD|PAUSE"`, `fps`, `billboarding`, `castShadow`,
+  `autoUpdate`, `randomPlaybackOffset`, `hueShift={{h,s,v}}`, `bind:ref`.
+  Hook `useInstancedSprite()` → `{ updatePosition(i, [x,y,z], [w,h]?), count, sprite, animationMap }`;
+  `sprite.animation.setAt(i, name)`, `sprite.flipX.setAt`, `sprite.offset.randomizeAll()`, `sprite.update()`.
+  Static atlas: `playmode="PAUSE" autoUpdate={false}` + snippet `children({ Instance })` with
+  `id`, `animationName` | `frameId`, `position`, `scale`.
 
-- `limit` — maximum `<Instance>` (default 1000), size of the inner Float32Array.
-- `range` — how many instances to render.
-- Interactivity events work on `<Instance onclick={...} />`.
-- Nesting: instances can be nested inside other objects, parent transforms are applied.
-- Multiple `<InstancedMesh>` — via `id`; `<Instance id="tree" />` references the desired mesh.
+→ **I1–I5**.
 
-### `<InstancedMeshes>` (multiple)
+## Lines, points, special materials
 
-Creates one `THREE.InstancedMesh` per passed `THREE.Mesh`. Accepts a map (`$gltf.nodes`) or array:
+| Export                                            | Key props                                                                                                                                                                                 |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MeshLineGeometry`                                | `points` (Vector3[]), `shape="none                                                                                                                                                        | taper"` |
+| `MeshLineMaterial`                                | `width`, `color`, `opacity`, `transparent`, `depthTest`, `dashArray`, `dashRatio`, `dashOffset`, `attenuate`, `scaleDown`, `alphaMap`                                                     |
+| `PointsMaterial`                                  | `size`, `vertexColors`, `toneMapped`, `transparent`, `opacity`                                                                                                                            |
+| `AnimatedSpriteMaterial`                          | `textureUrl`, `totalFrames`, `fps`, `delay`; or `dataUrl` + `animation`; `autoplay`, `loop`, `is={new MeshStandardMaterial()}` to light it; `bind:this` → `.play()/.pause()`              |
+| `FakeGlowMaterial`                                | `glowColor` (slightly larger shell mesh)                                                                                                                                                  |
+| `MeshRefractionMaterial`                          | `envMap`, `ior`, `bounces`, `aberrationStrength`, `fresnel`, `color`                                                                                                                      |
+| `MeshDiscardMaterial`                             | invisible, still casts shadows                                                                                                                                                            |
+| `UvMaterial`                                      | UV debug                                                                                                                                                                                  |
+| `ImageMaterial`                                   | `url`, `zoom`, `radius`, `colorProcessingTexture`, `brightness`, `contrast`, `hue`, `saturation`, `lightness`, `monochromeColor/Strength`, `negative`, `alphaThreshold`, `alphaSmoothing` |
+| `Wobble`                                          | `speed`, `factor`, `frequency`, `noise`, `pulse`, `drift`, `bendiness`, `axis`, `anchor`, `forceDirection`, `time`                                                                        |
+| `LinearGradientTexture` / `RadialGradientTexture` | `width`, `height`, `stops=[{offset,color}]`, `startX/Y`,`endX/Y` \| `innerRadius`,`outerRadius`('auto'), plus `center/offset/repeat/rotation/wrapS/wrapT`                                 |
+| `RoundedBoxGeometry`                              | `args=[w,h,d]`, `radius`                                                                                                                                                                  |
+| `BackdropGeometry`                                | `length`, `segments`                                                                                                                                                                      |
 
-```svelte
-<InstancedMeshes meshes={$gltf.nodes}>
-  {#snippet children({ components: { Cube } })}
-    <Cube position.y={2} />
-  {/snippet}
-</InstancedMeshes>
-```
+→ **I6–I10**, **I7**.
 
-⚠️ For large gltf files filter meshes beforehand — each mesh creates a separate InstancedMesh.
+## DOM & viewports
 
----
+| Component                       | Props / notes                                                                                                                                     |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HTML`                          | `transform` (CSS3D) \| screen-space, `occlude="blending"`, `geometry`, `center`, `pointerEvents="none"`, `autoRender`, `scale`, position/rotation |
+| `HUD`                           | separate overlay scene; give it its own `makeDefault` camera; place with `useViewport`                                                            |
+| `View`                          | `dom={element}`, optional `scene` — render into DOM rects (scroll pages, minimaps)                                                                |
+| `Portal id` / `PortalTarget id` | move children across the tree                                                                                                                     |
+| `AsciiRenderer`                 | `fgColor`, `bgColor`, `characters`, `options`, `autoRender`; snippet `children({ asciiEffect })`                                                  |
+| `PerfMonitor`                   | FPS/draw-call overlay                                                                                                                             |
 
-## `<Audio>` and `<AudioListener>`
+→ **U3–U5**.
 
-**`<AudioListener>` is required** and must be mounted **before** any `<Audio>`/`<PositionalAudio>`. Usually — a child of the camera:
-
-```svelte
-<T.PerspectiveCamera makeDefault position={[3, 3, 3]}>
-  <AudioListener />
-</T.PerspectiveCamera>
-
-<Audio src={'/audio/track.mp3'} />
-```
-
-`<Audio>` exports: `play(delay?)`, `pause()`, `stop()`. `<AudioListener>` has: `resumeContext()`, `audioContext`. Multiple listeners — via `id` (e.g. left-ear/right-ear), and `<Audio id="...">` connects to the desired one.
-
----
-
-## `<Environment>` and `<CubeEnvironment>`
-
-### `<Environment>`
-
-Asynchronously loads an equirectangular texture and assigns `scene.environment` and/or `scene.background`. Loader is chosen by URL extension: `.exr` → EXRLoader, `.hdr` → RGBELoader, others → TextureLoader. Old texture is disposed on change/unmount.
-
-- Prop `texture` — pre-loaded texture (bindable). If both `url` and `texture` are set — the url texture overwrites the prop after loading.
-- Suspense: loading by `url` suspends — use with `<Suspense>` and snippet `fallback`.
-- Grounded skybox: `ground={true}` or `{ height, radius, resolution }`; bindable `skybox` — a `GroundedSkybox` instance (recommended `position.y = height`). New instance is created when `ground` updates.
-- Props are reactive, including `scene` — on scene change the original environment/background are restored.
-
-### `<CubeEnvironment>`
-
-Like `<Environment>`, but for `THREE.CubeTexture`: prop `urls` — six textures in order `[+X, -X, +Y, -Y, +Z, -Z]`. `.hdr` → HDRCubeTextureLoader, others → CubeTextureLoader. Does not support GroundedSkybox.
-
----
-
-## `<Billboard>`
-
-Port of drei's Billboard — rotates content toward the camera (or a specified object). Prop `follow={false}` disables tracking.
+## Audio
 
 ```svelte
-<Billboard>
-  <T.Mesh>
-    <T.PlaneGeometry args={[2, 2]} />
-    <T.MeshStandardMaterial />
-  </T.Mesh>
-</Billboard>
+<T.PerspectiveCamera makeDefault …><AudioListener autoResume masterVolume={muted ? 0 : 1} /></T.PerspectiveCamera>
+<Audio src="/audio/music.mp3" loop autoplay volume={0.6} playbackRate={1.2} />
+<PositionalAudio src="/audio/a.mp3" autoplay loop bind:ref={audio} refDistance={15}
+  directionalCone={{ coneInnerAngle: 90, coneOuterAngle: 220, coneOuterGain: 0.3 }} />
 ```
+`useAudioListener()` → `{ context }`; analyser: `audio.getOutput().connect(analyser)`.
+Browsers need a gesture: `await context.resume()` on first click. → **U10**, **P7**.
 
----
+## Input hooks
 
-## `<Float>`
+```ts
+const keyboard = useKeyboard(() => ({ capture: true }))
+keyboard.key('w')            // { pressed, justPressed, justReleased }
+keyboard.on('keydown', (e) => { if (e.key.startsWith('Arrow')) e.preventDefault() })
 
-Port of drei's Float — "floating" content. Props: `floatIntensity`, `rotationSpeed`, `rotationIntensity` (both ≠ 0 for rotation), `floatingRange` (tuple along Y or array of three tuples per axis), `seed`.
+const gamepad = useGamepad()
+gamepad.button('clusterBottom')  // pressed/touched/value/justPressed/justReleased
+gamepad.stick('leftStick')       // { x, y }
+const { connected } = gamepad    // store; also gamepad.task
+```
+Button names: `clusterBottom/Right/Left/Top`, `leftBumper/rightBumper`, `leftTrigger/rightTrigger`,
+`select/start/center`, `leftStickButton/rightStickButton`, `directionalTop/Bottom/Left/Right`.
 
----
+```ts
+const input = useInputMap(({ key, gamepadButton, gamepadAxis }) => ({
+  left:   [key('a'), key('ArrowLeft'),  gamepadButton('directionalLeft'),  gamepadAxis('leftStick','x',-1)],
+  right:  [key('d'), key('ArrowRight'), gamepadButton('directionalRight'), gamepadAxis('leftStick','x', 1)],
+  sprint: [key('Shift'), gamepadButton('leftBumper')]
+}), { keyboard, gamepad })
 
-## `<Align>`
+input.action('sprint').pressed
+input.axis('left', 'right')                                  // -1..1 analog
+input.vector('left', 'right', 'forward', 'back')             // Vector2
+input.activeDevice.current                                   // 'keyboard' | 'gamepad'
+useTask(update, { after: input.task })                       // REQUIRED ordering
+```
+→ **M7**, **U8–U9**.
 
-Computes bounding box and aligns children along axes. Props `x`, `y`, `z`: number from -1 to 1 (-1 — left/bottom, 0 — center, 1 — right/top; `false` — ignore axis). Prop `auto` — re-alignment on child mount/unmount. Exports `align()` and snippet prop `align` (at most once per frame). Event `onalign` with bounding box data (`width`, `height`, `depth`, `boundingBox`, `center` etc.).
+## Render targets
 
----
+```ts
+const target = useFBO({ size: { width: 1024, height: 1024 }, samples: 8, minFilter: NearestFilter })
+const reactive = useFBO(() => ({ size: { width: $size.width * 0.5, height: $size.height * 0.5 } }))
+useTask(() => {
+  const last = renderer.getRenderTarget()
+  renderer.setRenderTarget(target); renderer.render(scene, otherCamera)
+  renderer.setRenderTarget(last)
+})
+// target.texture as map / envMap / alphaMap
+```
+`CubeCamera` props: `resolution`, `near`, `far`, `frames`, `background`; snippet
+`children({ renderTarget })` → `envMap={renderTarget.texture}`. → **R1–R2**.
 
-## `<Bounds>`
+## Transitions
 
-Automatically centers the camera on its children.
-
----
-
-## `<Detailed>` — LOD
-
-Wrapper over `THREE.LOD`. Children accept prop `distance` (visibility threshold, default 0) and `hysteresis` (flicker protection at boundaries, default 0). Distance is measured **to `<Detailed>` itself**, not to children.
-
+```ts
+transitions()   // once inside Canvas
+const fade = createTransition((ref, { direction }) => {
+  if (!isInstanceOf(ref, 'Material')) return
+  ref.transparent = true
+  return { duration: 1500, delay: 0, easing: cubicInOut, tick: (t) => { ref.opacity = t } }
+})
+```
 ```svelte
-<Detailed>
-  <T.Mesh><T.BoxGeometry /></T.Mesh>
-  <T.Mesh distance={10}><T.BoxGeometry /></T.Mesh>
-</Detailed>
+<T.Mesh transition={grow()}><T.MeshStandardMaterial transition={fade()} /><ShadowAlpha /></T.Mesh>
+<T.Group in={global(grow)} out={global(grow)}>…</T.Group>
 ```
-
----
-
-## `<BakeShadows>`
-
-Instantly "freezes" all shadow maps on mount (and unfreezes on unmount) — shadows are computed once. Perfect for static scenes. Inside `<Suspense>` freeze happens after exiting the suspended state.
-
----
-
-## `<ContactShadows>`
-
-Port of drei's ContactShadows — contact shadows directed upward (+Y). Props: `opacity`, `scale` (number or `[x, y]`), `blur`, `far`, `resolution`, `color`. `frames={1}` — render once; `bind:refresh` + `frames={0}` — manual refresh. ⚠️ Do not move along X/Z.
-
----
-
-## `<CSM>` — Cascaded Shadow Maps
-
-```svelte
-<CSM cascades={4} maxFar={1000} lightDirection={[1, -1, 1]}>
-  <!-- scene -->
-</CSM>
-```
-
-- Shadows must be enabled (don't disable `shadows` on `<Canvas>`).
-- All props are reactive; changing `cascades` recreates the instance.
-- **WebGL**: patches material shaders, supports only `MeshStandardMaterial`/`MeshPhongMaterial`; wrapper is required.
-- **WebGPU**: single DirectionalLight via shadow node — all materials work; wrapper not required (but snippet children works in both).
-- ⚠️ `castShadow` on any lights inside `<CSM>` → crash.
-- Custom splits: `mode={() => [0.05, 0.3, 1]}`.
-- `bind:csm` — access to the instance (e.g. for CSMHelper).
-- Fallback: `enabled={bool}` + snippet `fallback`.
-
----
-
-## `<Grid>`
-
-Robust grid implementation (`THREE.Mesh` + PlaneGeometry). Props:
-
-- `type`: `'grid'` (default) | `'lines'` (+ prop `axis`) | `'circular'` (+ `maxRadius`) | `'polar'` (+ `cellDividers`, `sectionDividers`).
-- `cellSize` / `sectionSize` — cell size (default 1) and section size (default 10).
-- `cellColor`, `cellThickness`, `sectionColor`, `sectionThickness`.
-- `gridSize` — PlaneGeometry size; `infiniteGrid={true}` — infinite grid.
-- `fadeDistance`, `fadeStrength` (0 = no fade), `fadeOrigin`.
-- Custom geometry via slot: `<Grid><T.BoxGeometry /></Grid>`.
-- `followCamera` — grid follows the camera on the selected plane.
-- `depthWrite={true}` — grid blocks transparent objects behind it (by default doesn't write to depth buffer).
-
----
-
-## `<HTML>`
-
-Port of drei's Html — binding HTML content to a scene object with projection. ⚠️ The `<Canvas>` container must have `position: relative|absolute|sticky|fixed`.
-
-Props: `transform` (matrix3d), `occlude` (`true` | `'blending'`; blending requires `pointer-events: none` on canvas), `sprite`, `center`, `portal={document.body}`, `autoRender={false}` + export `render()`. Event `onvisibilitychange={(isVisible) => ...}`.
-
----
-
-## `<HUD>`
-
-Heads-up display — a separate scene with its own camera and Threlte context (the rest from `useThrelte` is reused). Recommendation: move HUD content into a separate `Scene` component.
-
----
-
-## `<CubeCamera>`
-
-Wrapper over Three.js CubeCamera with prop `renderTarget`. Children are hidden before rendering to target. Snippet prop `children({ renderTarget })` — use `renderTarget.texture` as envMap.
-
-- `frames` (default Infinity) — how many times to render; for a static scene = number of CubeCameras in the scene.
-- Manual control: `frames={0}` + export/snippet `update()` and `restart()`.
-- Scene props: `background`, `fog` (only when rendering to target).
-- Callbacks: `onupdatestart`, `onupdatestop`.
-
----
-
-## `<Decal>`
-
-Declarative DecalGeometry. By default uses the parent mesh as surface; projector must intersect the surface. Without rotation looks at parent center; single number = rotation along the surface. Slot material overrides the default.
-
----
-
-## `<Edges>`
-
-Abstraction over `THREE.EdgesGeometry` — automatically takes geometry from the parent. Edges are shown when the angle between faces exceeds `threshold`.
-
-```svelte
-<T.Mesh geometry={new BoxGeometry()} material={new MeshBasicMaterial()}>
-  <Edges color="black" />
-</T.Mesh>
-```
-
----
-
-## `<BackdropGeometry>`
-
-Curved plane "studio backdrop" — breaks light and shadows more interestingly. ⚠️ Changing `segments` rebuilds geometry — don't update in hot-path (`useTask`).
-
----
-
-## `bvh` plugin
-
-Accelerates raycasting via [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh). All Mesh/BatchedMesh/Points created in the component and its children get BVH methods. Usually together with `interactivity`:
-
-```svelte
-<script lang="ts">
-  import { bvh, interactivity, BVHSplitStrategy } from '@threlte/extras'
-
-  const { raycaster } = interactivity()
-  raycaster.firstHitOnly = true
-
-  const options = $state({ enabled: true, strategy: BVHSplitStrategy.SAH /* ... */ })
-  bvh(() => options)
-</script>
-```
-
-Per-object options via prop `bvh={{ maxDepth: 10 }}` (types — via `Threlte.UserProps`). ⚠️ The bounding tree is **not** recalculated on geometry change — only on ref change; for geometry changes recreate the mesh (`{#key geometry}`).
-
----
-
-## `layers` plugin
-
-Inheritance of the `layers` prop on `<T>`: value on parent applies to all children without their own `layers`.
-
-```svelte
-<script>
-  import { layers } from '@threlte/extras'
-  layers()
-</script>
-
-<T.PerspectiveCamera layers={[4, 5]} />
-<T.Group layers={4}>
-  <T.Mesh><!-- layer 4 --></T.Mesh>
-  <T.Mesh layers={'all'><!-- all layers --}></T.Mesh>
-</T.Group>
-```
-
----
-
-## `<Mask>` and `useMask` — stencil masks
-
-⚠️ Requires stencil buffer: from r163 default is `false` → `<Canvas createRenderer={(canvas) => new WebGLRenderer({ canvas, stencil: true })}>`.
-
-```svelte
-<Mask id={1}>
-  <T.PlaneGeometry />
-  <T.MeshBasicMaterial />
-</Mask>
-
-<script lang="ts">
-  import { useMask } from '@threlte/extras'
-  const stencil = useMask(1) // second argument true — inversion
-</script>
-
-<T.Mesh>
-  <T.TorusKnotGeometry />
-  <T.MeshStandardMaterial {...stencil} />
-</T.Mesh>
-```
-
-Composite masks — repeated `id`. `colorWrite`/`depthWrite` on `<Mask>` — usage as a regular mesh.
-
----
-
-## `<Gizmo>`
-
-Gizmo for snap-to camera. Props `controls` (OrbitControls/CameraControls) or nesting inside the controls component. Axes `x, y, z, nx, ny, nz` (or `right, top, front, left, bottom, back` for `type="cube"`) accept `GizmoAxisOptions`: `{ enabled, label, color, labelColor, opacity, scale, line, border: { size, color }, hover: {...} }`.
-
----
-
-## `<ImageMaterial>`
-
-Shader image material with auto-cover (like CSS background: cover). Props: `url`, `radius`, `zoom`, `transparent`, `side`. Color correction: `brightness`, `contrast`, `hue` (0–1), `saturation`, `lightness`; monochrome — `monochromeColor` + `monochromeStrength`; advanced processing with texture `colorProcessingTexture` (R=hue, G=saturation, B=lightness, A=opacity) with `alphaThreshold` and `alphaSmoothing`. Works with instanced/batched meshes. Effect order: alpha override → brightness → contrast → HSL → monochrome → negative.
-
----
-
-## `<AnimatedSpriteMaterial>`
-
-Spritesheet animation (Aseprite JSON hash format supported). Props: `textureUrl`, `dataUrl` (+ `animation="Idle"` from tags) or without metadata: `totalFrames`, `rows`, `columns`, `startFrame`, `endFrame`. Exports: `play()`, `pause()`. Can be attached to `<T.Sprite>` and `<T.Mesh>` (with mesh — MeshBasicMaterial by default; custom type via `is={THREE.MeshStandardMaterial}`).
-
----
-
-## `<InstancedSprite>` (experimental)
-
-Efficient spawning of a large number of animated sprites. Required props: `count`, `spritesheet` (`{ spritesheet, texture }`; recommended utility `buildSpritesheet()`). Optional: `autoUpdate`, `billboarding`, `playmode` (`FORWARD|REVERSE|PAUSE|PINGPONG`), `fps`, `alphaTest`, `transparent`, `randomPlaybackOffset`, `hueShift`.
-
-Hook `useInstancedSprite()` (in a child): `{ count, updatePosition(id, position, scale?), animationMap, sprite }`. API `sprite`: `play(name, loop?, playmode?).at(id)`, `animation.setAt(id, name)`, `loop.setAt`, `playmode.setAt`, `billboarding.setAll/setAt`. TS: `useInstancedSprite<AnimationNames>()`.
-
-Slot component `<Instance id={i} position scale animationName playmode billboarding offset loop flipX flipY frameId />` — declarative alternative.
-
----
-
-## `<LinearGradientTexture>`
-
-Reactive linear gradient texture (OffscreenCanvas + CanvasTexture, renderer colorspace). Auto-attach to parent's `map` (`attach={false}` to disable; `bind:ref`). Props: `stops` (array of `{ color, offset }`, offset 0–1), `startX/startY/endX/endY`. If colors don't match — adjust toneMapping on `<Canvas>`.
-
----
-
-## `<FakeGlowMaterial>`
-
-Port of fake-glow-material-r3f — glowing outline via shader (without postprocessing). Props: `glowColor` etc. ⚠️ Requires sufficiently "smooth" mesh geometry; for cubes use a sphere on top.
-
----
-
-## `<AsciiRenderer>`
-
-Wrapper over Three.js AsciiEffect — renders the scene into an HTML table overlaying the canvas. Props: `characters` (sorted by increasing "density"), `fgColor`, `bgColor`, `options` (`{ color, block, invert, resolution, scale }`). On `options` change a new effect is created. Exports: `start()`, `stop()`, `getEffect()`; prop `autoRender={false}` to disable the render task. Parent element — `position: relative`.
-
----
-
-## Other extras utilities/hooks
-
-- **`useCameraControls()`** — see [`<CameraControls>`](#cameracontrols).
-- **`useMask(id, invert?)`** — stencil props for material.
-- **`useDraco()`, `useKtx2(path)`, `useMeshopt()`** — cached compression loaders for `<GLTF>`.
-- **`buildSpritesheet()`** — building spritesheet metadata for `<InstancedSprite>`.
-
----
-
-## Common Mistakes
-
-1. **`interactivity()` not called** → click/pointer events on `<T>` won't work.
-2. **Plugins outside scene root** → plugins are injected via context; call in `Scene.svelte`.
-3. **`<AudioListener>` missing or mounted after `<Audio>`** → sound doesn't work.
-4. **Stencil disabled (three r163+)** → `<Mask>` doesn't work without `stencil: true` in custom renderer.
-5. **`castShadow` on lights inside `<CSM>`** → application crash.
+→ **I11**.
+
+## Misc hooks
+
+- `useTrailTexture(() => ({ size, radius, maxAge, intensity, interpolate, smoothing, minForce, ease }))`
+  → `{ texture, onPointerMove, setTrail(x, y) }`. → **R11**.
+- `bvh(() => options)` + `interactivity()` — accelerated raycast; `raycaster.firstHitOnly = true`;
+  per-mesh opt-out `bvh={{ enabled: false }}`; options: `strategy` (`BVHSplitStrategy.SAH|CENTER|AVERAGE`),
+  `maxDepth`, `maxLeafTris`, `setBoundingBox`, `indirect`, `verbose`.
+- `meshBounds` — bounding-sphere raycast.
